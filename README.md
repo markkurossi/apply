@@ -1,2 +1,12 @@
-# apply
-Minimalist LLM agent harness in Go powered by an R6RS Scheme core—treating the harness as a programmable language with maximal expressivity.
+# Apply
+
+Apply is a minimalist LLM agent harness implemented in Go, built
+around an embedded [R6RS
+Scheme](https://github.com/markkurossi/scheme) compiler and bytecode
+VM. Inspired by the _Harness as a Language (JAZ)_ architecture, Apply
+replaces rigid orchestration pipelines with a programmable Scheme core
+where LLM invocations act as first-class runtime primitives
+(`invoke`). Prompts, tool calls, and interaction history live as
+inspectable S-expressions inside the environment—enabling
+tail-recursive agent loops, dynamic subagent spawning, and full
+programmatic control over execution with minimal overhead.
