@@ -7,7 +7,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,76 +20,20 @@ import (
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
+	"github.com/markkurossi/scheme"
 	"github.com/peterh/liner"
 )
-
-const (
-	apiURL = "https://api.openai.com/v1/responses"
-)
-
-type ModelInfo struct {
-	Name            string
-	ContextWindow   TokenCount
-	MaxInputTokens  TokenCount
-	MaxOutputTokens TokenCount
-	KnowledgeCutoff string
-	ReasoningTokens bool
-	Cost            Cost
-}
-
-type TokenCount int
-
-func (tc TokenCount) String() string {
-	if tc < 1_000 {
-		return strconv.Itoa(int(tc))
-	}
-	if tc < 1_000_000 {
-		return fmt.Sprintf("%.2fk", float64(tc)/1000)
-	}
-	return fmt.Sprintf("%.2fM", float64(tc)/1_000_000)
-}
-
-type Cost struct {
-	Input       float64
-	CachedInput float64
-	CacheWrites float64
-	Output      float64
-}
-
-var models = []ModelInfo{
-	{
-		Name:            "gpt-6.2-astra",
-		ContextWindow:   1_050_000,
-		MaxInputTokens:  922_000,
-		MaxOutputTokens: 128_000,
-		KnowledgeCutoff: "May 18, 2026",
-		ReasoningTokens: true,
-		Cost: Cost{
-			Input:       8.000,
-			CachedInput: 0.400,
-			CacheWrites: 10.000,
-			Output:      40.000,
-		},
-	},
-	{
-		Name:            "gpt-6-luna",
-		ContextWindow:   1_050_000,
-		MaxOutputTokens: 128_000,
-		KnowledgeCutoff: "May 18, 2026",
-		ReasoningTokens: true,
-		Cost: Cost{
-			Input:       0.100,
-			CachedInput: 0.010,
-			CacheWrites: 0.125,
-			Output:      0.500,
-		},
-	},
-}
 
 type Agent struct {
 	model  ModelInfo
 	client *http.Client
 	apiKey string
+
+	scm             *scheme.Scheme
+	scmAgentLoop    scheme.Value
+	symID           *scheme.Symbol
+	symMessage      *scheme.Symbol
+	symFunctionCall *scheme.Symbol
 
 	r *glamour.TermRenderer
 
@@ -98,103 +41,6 @@ type Agent struct {
 
 	contextSize TokenCount
 	stats       UsageStats
-}
-
-type APIRequest struct {
-	Model              string `json:"model"`
-	Instructions       string `json:"instructions,omitempty"`
-	Input              any    `json:"input"`
-	Tools              []Tool `json:"tools,omitempty"`
-	PreviousResponseID string `json:"previous_response_id,omitempty"`
-}
-
-type Tool struct {
-	Type        string         `json:"type"`
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Parameters  map[string]any `json:"parameters"`
-	Strict      bool           `json:"strict"`
-}
-
-type APIResponse struct {
-	ID     string       `json:"id"`
-	Output []OutputItem `json:"output"`
-	Usage  Usage        `json:"usage"`
-}
-
-type Usage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
-	TotalTokens  int `json:"total_tokens"`
-
-	InputTokensDetails struct {
-		CachedTokens int `json:"cached_tokens"`
-	} `json:"input_tokens_details"`
-
-	OutputTokensDetails struct {
-		ReasoningTokens int `json:"reasoning_tokens"`
-	} `json:"output_tokens_details"`
-}
-
-type UsageStats struct {
-	InputTokens     int
-	OutputTokens    int
-	CachedTokens    int
-	ReasoningTokens int
-	Requests        int
-}
-
-func (u *UsageStats) Add(v Usage) {
-	u.InputTokens += v.InputTokens
-	u.OutputTokens += v.OutputTokens
-	u.CachedTokens += v.InputTokensDetails.CachedTokens
-	u.ReasoningTokens += v.OutputTokensDetails.ReasoningTokens
-	u.Requests++
-}
-
-func (u UsageStats) TotalTokens() int {
-	return u.InputTokens + u.OutputTokens
-}
-
-func (u UsageStats) Cost(cost Cost) float64 {
-	uncached := u.InputTokens - u.CachedTokens
-
-	return (float64(uncached)*cost.Input +
-		float64(u.CachedTokens)*cost.CachedInput +
-		float64(u.OutputTokens)*cost.Output) / 1_000_000
-}
-
-func (u UsageStats) Print(model ModelInfo, prefix string) {
-	msg := prefix
-	if u.InputTokens > 0 {
-		msg += fmt.Sprintf(" %d\u2191", u.InputTokens)
-	}
-	if u.OutputTokens > 0 {
-		msg += fmt.Sprintf(" %d\u2193", u.OutputTokens)
-	}
-	if u.ReasoningTokens > 0 {
-		msg += fmt.Sprintf(" %d\u2234", u.ReasoningTokens)
-	}
-
-	msg += fmt.Sprintf(" \u00b7 $%.6f", u.Cost(model.Cost))
-	fmt.Println(msg)
-}
-
-type OutputItem struct {
-	Type      string `json:"type"`
-	CallID    string `json:"call_id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-	Content   []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"content"`
-}
-
-type ToolOutput struct {
-	Type   string `json:"type"`
-	CallID string `json:"call_id"`
-	Output string `json:"output"`
 }
 
 func boolPtr(b bool) *bool {
@@ -236,72 +82,36 @@ func NewAgent(model ModelInfo) (*Agent, error) {
 		panic(err)
 	}
 
-	md := "Context **window** is at *62%* (`128k` limit)."
-	out, _ := r.Render(md)
-	fmt.Print(out)
-
-	return &Agent{
+	agent := &Agent{
 		model: model,
 		client: &http.Client{
 			Timeout: 120 * time.Second,
 		},
 		apiKey: key,
+		r:      r,
+	}
+	err = agent.InitScheme()
+	if err != nil {
+		return nil, err
+	}
 
-		r: r,
-	}, nil
+	return agent, nil
 }
 
-func (a *Agent) PrintContext() {
-	utilization := float64(a.contextSize) / float64(a.model.ContextWindow)
+func (agent *Agent) Printf(format string, args ...interface{}) {
+	out, _ := agent.r.Render(fmt.Sprintf(format, args...))
+	fmt.Print(out)
+}
+
+func (agent *Agent) PrintContext() {
+	utilization := float64(agent.contextSize) /
+		float64(agent.model.ContextWindow)
 
 	fmt.Printf("\u29c9 %.2f%% \u00b7 %v/%v\n",
-		utilization*100, a.contextSize, a.model.ContextWindow)
+		utilization*100, agent.contextSize, agent.model.ContextWindow)
 }
 
-func (a *Agent) Request(ctx context.Context, req APIRequest) (
-	*APIResponse, error) {
-
-	data, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL,
-		bytes.NewReader(data),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq.Header.Set("Authorization", "Bearer "+a.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := a.client.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("OpenAI API returned %s: %s", resp.Status, body)
-	}
-
-	var result APIResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, err
-	}
-
-	a.previousResponseID = result.ID
-
-	return &result, nil
-}
-
-func (a *Agent) Tools() []Tool {
+func (agent *Agent) Tools() []Tool {
 	return []Tool{
 		{
 			Type:        "function",
@@ -401,34 +211,40 @@ func executeTool(name string, arguments string) (string, error) {
 	}
 }
 
-func (a *Agent) Run(ctx context.Context, question string) (string, error) {
-	instructions := `You are a helpful assistant.
+var systemPrompt = `You are a helpful assistant.
 Use available tools when they are useful.
 Explain your results clearly.`
 
-	previousResponseID := a.previousResponseID
+func (agent *Agent) Run(ctx context.Context, question string) (string, error) {
+	previousResponseID := agent.previousResponseID
 
 	req := APIRequest{
-		Model:              a.model.Name,
-		Instructions:       instructions,
-		Input:              question,
-		Tools:              a.Tools(),
+		Model:        agent.model.Name,
+		Instructions: systemPrompt,
+		Input: []Message{
+			Message{
+				Role:    "user",
+				Content: question,
+			},
+		},
+		Tools:              agent.Tools(),
 		PreviousResponseID: previousResponseID,
 	}
 
 	const maxIterations = 10
 
 	for iteration := 0; iteration < maxIterations; iteration++ {
-		response, err := a.Request(ctx, req)
+		response, err := agent.Request(ctx, req)
 		if err != nil {
 			return "", err
 		}
+		agent.previousResponseID = response.ID
 
 		// Account for every API request, including tool calls.
 		var stats UsageStats
 		stats.Add(response.Usage)
-		a.stats.Add(response.Usage)
-		stats.Print(a.model, "  ∑")
+		agent.stats.Add(response.Usage)
+		stats.Print(agent.model, "  ∑")
 
 		// Advance the local response chain.
 		previousResponseID = response.ID
@@ -446,9 +262,7 @@ Explain your results clearly.`
 				}
 
 			case "function_call":
-				fmt.Printf("  ⚒ %s(%s)\n",
-					item.Name, item.Arguments)
-
+				fmt.Printf("  ⚒ %s(%s)\n", item.Name, item.Arguments)
 				result, err := executeTool(item.Name, item.Arguments)
 				if err != nil {
 					result = "Tool error: " + err.Error()
@@ -466,29 +280,39 @@ Explain your results clearly.`
 
 		// Completed assistant turn: commit conversation state.
 		if len(outputs) == 0 {
-			a.previousResponseID = response.ID
+			agent.previousResponseID = response.ID
 
 			contextTokens := response.Usage.TotalTokens
 			if contextTokens == 0 {
 				contextTokens = response.Usage.InputTokens +
 					response.Usage.OutputTokens
 			}
-			a.contextSize = TokenCount(contextTokens)
+			agent.contextSize = TokenCount(contextTokens)
 
 			return answer, nil
 		}
 
 		// Continue with the tool results.
 		req = APIRequest{
-			Model:              a.model.Name,
+			Model:              agent.model.Name,
 			PreviousResponseID: previousResponseID,
-			Instructions:       instructions,
+			Instructions:       systemPrompt,
 			Input:              outputs,
-			Tools:              a.Tools(),
+			Tools:              agent.Tools(),
 		}
 	}
 
 	return "", fmt.Errorf("maximum agent iterations exceeded")
+}
+
+var allowedEnv = map[string]bool{
+	"TERM_PROGRAM": true,
+	"SHELL":        true,
+	"TERM":         true,
+	"USER":         true,
+	"PATH":         true,
+	"HOME":         true,
+	"LC_CTYPE":     true,
 }
 
 func main() {
@@ -500,11 +324,25 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Println("Apply - A programmable runtime for LLM agents.")
-	fmt.Println()
-	fmt.Println("Type '/exit' to quit.")
-	fmt.Println("Control commands start with /, type /help for details.")
-	fmt.Println()
+	for _, envvar := range os.Environ() {
+		idx := strings.IndexByte(envvar, '=')
+		if idx <= 0 {
+			continue
+		}
+		ev := envvar[:idx]
+		if !allowedEnv[ev] {
+			os.Unsetenv(ev)
+		}
+	}
+
+	banner := `
+**Apply** - _A programmable runtime for LLM agents_.
+
+Type '/exit' to quit.
+Control commands start with /, type '/help' for details.
+`
+
+	agent.Printf("%s\n", banner)
 
 	rl := liner.NewLiner()
 	defer rl.Close()
@@ -522,21 +360,14 @@ func main() {
 		rl.AppendHistory(line)
 
 		line = strings.TrimSpace(line)
-		if line == "/exit" {
-			break
-		}
-		if line == "/reset" {
-			agent.previousResponseID = ""
-			agent.contextSize = 0
-
-			fmt.Printf("context window reset\n")
-			continue
-		}
 		if line == "" {
 			continue
 		}
+		if line == "/exit" {
+			break
+		}
 		if strings.HasPrefix(line, "/") {
-			err = handleControl(line)
+			err = agent.handleControl(line)
 			if err != nil {
 				reportError(err)
 			}
@@ -559,11 +390,30 @@ func main() {
 	}
 }
 
-func handleControl(line string) error {
-	switch line {
+func (agent *Agent) handleControl(line string) error {
+	switch {
+	case strings.HasPrefix(line, "/reset"):
+		agent.previousResponseID = ""
+		agent.contextSize = 0
+		fmt.Printf("context window reset\n")
+
+	case strings.HasPrefix(line, "/scheme"):
+		answer, err := agent.RunScheme(line[7:])
+		if err != nil {
+			return err
+		}
+		out, _ := agent.r.Render(answer)
+
+		fmt.Println()
+		fmt.Printf("\u21D2 %v\n", strings.TrimSpace(out))
+		agent.stats.Print(agent.model, "\u222b")
+		agent.PrintContext()
+		fmt.Println()
+
 	default:
 		return fmt.Errorf("unknown commmand: %v", line)
 	}
+	return nil
 }
 
 func reportError(err error) {
