@@ -16,9 +16,20 @@
 (define (debug-llm-call-tool prompt id)
   '((id . "resp_0026b7649a354ed2006b2935b63fd487d280217f8cdf29247c") (function-call "scheme_eval" "call_14fc02e0fa9d4257813ea0348f1613dd" ("src" . "(sqrt 3452345)"))))
 
-(define (agent-loop prompt)
-  (display "agent-loop: prompt=") (display prompt) (newline)
-  (let* ((resp (debug-llm-call-tool prompt previous-response-id))
+;; Agent loop calls LLM API with inputs, processes the LLM outputs,
+;; and makes subsequent calls as long as LLM asks the agent to make
+;; function calls. The function returns the final LLM message.
+;;
+;; Inputs are messages:
+;;
+;;   ('message string...)
+;;
+;; or tool results:
+;;
+;;   ('tool-result (<call-id> . <call-result>)...)
+(define (agent-loop inputs)
+  (display "agent-loop: inputs=") (display inputs) (newline)
+  (let* ((resp (llm-call inputs previous-response-id))
          (idp (assoc 'id resp))
          (tool-outputs '())
          (messages ""))
@@ -70,9 +81,7 @@
     (if (null? tool-outputs)
         messages
         (begin
-          (display "tool-outputs: ") (display tool-outputs) (newline)
-          "done"
-          ;; (agent-loop "continue")
+          (agent-loop (cons 'tool-result tool-outputs))
           ))))
 
 (define (function-call name arguments)

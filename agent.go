@@ -28,14 +28,17 @@ func (agent *Agent) InitScheme() error {
 	agent.symFunctionCall = env.Intern("function-call")
 
 	err = env.DefineBuiltin(scheme.Builtin{
-		Name:   "llm-call",
-		Args:   []string{"input<string>", "previous-response-id<string>"},
+		Name: "llm-call",
+		Args: []string{
+			"input<pair<symbol,?>",
+			"previous-response-id<string>",
+		},
 		Return: types.Any,
 		Native: agent.scmLLMCall,
 		Doc: scheme.Scmdoc{
 			Name: "llm-call",
 			Type: "procedure",
-			Doc:  `Make a call to the LLM API.with <input> and <previous-response-id>`,
+			Doc:  `Make a call to the LLM API with <inputs> and <previous-response-id>`,
 		},
 	})
 	if err != nil {
@@ -56,7 +59,7 @@ func (agent *Agent) InitScheme() error {
 
 func (agent *Agent) RunScheme(prompt string) (string, error) {
 	args := []scheme.Value{
-		scheme.String(prompt),
+		scheme.List(agent.symMessage, scheme.String(prompt)),
 	}
 
 	v, err := agent.scm.Apply(agent.scmAgentLoop, args)
@@ -68,32 +71,65 @@ func (agent *Agent) RunScheme(prompt string) (string, error) {
 
 func (agent *Agent) scmLLMCall(scm *scheme.Scheme, args []scheme.Value) (
 	scheme.Value, error) {
-	input, ok := args[0].(scheme.String)
-	if !ok {
-		return nil, fmt.Errorf("invalid input: %v", args[0])
+
+	inputs, ok := scheme.ListValues(args[0])
+	if !ok || len(inputs) < 2 {
+		return nil, fmt.Errorf("invalid LLM input: %v", args)
 	}
 	prevID, ok := args[1].(scheme.String)
 	if !ok {
 		return nil, fmt.Errorf("invalid previous-response-id: %v", args[1])
 	}
 
-	var msgs []Message
-	if len(prevID) == 0 {
-		msgs = append(msgs, Message{
-			Role:    "developer",
-			Content: systemPrompt,
-		})
-	}
-	msgs = append(msgs, Message{
-		Role:    "user",
-		Content: input,
-	})
-
 	req := APIRequest{
 		Model:              agent.model.Name,
 		PreviousResponseID: string(prevID),
-		Input:              msgs,
 		Tools:              schemeTools,
+	}
+
+	if scheme.IsSymbol(inputs[0], "message") {
+		var msgs []Message
+		if len(prevID) == 0 {
+			msgs = append(msgs, Message{
+				Role:    "developer",
+				Content: systemPrompt,
+			})
+		}
+		for i := 1; i < len(inputs); i++ {
+			prompt, ok := inputs[i].(scheme.String)
+			if !ok {
+				return nil, fmt.Errorf("invalid message string: %v", inputs[i])
+			}
+			msgs = append(msgs, Message{
+				Role:    "user",
+				Content: prompt,
+			})
+		}
+		req.Input = msgs
+	} else if scheme.IsSymbol(inputs[0], "tool-result") {
+		var outputs []ToolOutput
+		for i := 1; i < len(inputs); i++ {
+			pair, ok := inputs[i].(scheme.Pair)
+			if !ok {
+				return nil, fmt.Errorf("invalid tool result: %v", inputs[i])
+			}
+			callID, ok := pair.Car().(scheme.String)
+			if !ok {
+				return nil, fmt.Errorf("invalid call ID: %v", pair.Car())
+			}
+			result, ok := pair.Cdr().(scheme.String)
+			if !ok {
+				return nil, fmt.Errorf("invalid call result: %v", pair.Cdr())
+			}
+			outputs = append(outputs, ToolOutput{
+				Type:   "function_call_output",
+				CallID: string(callID),
+				Output: string(result),
+			})
+		}
+		req.Input = outputs
+	} else {
+		return nil, fmt.Errorf("invalid request type: %v", inputs[0])
 	}
 
 	ctx := context.Background()
