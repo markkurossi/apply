@@ -42,6 +42,17 @@ type APIResponse struct {
 	Usage  Usage        `json:"usage"`
 }
 
+type OutputItem struct {
+	Type      string `json:"type"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Content   []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+}
+
 type Usage struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
@@ -98,17 +109,6 @@ func (u UsageStats) Print(model ModelInfo, prefix string) {
 
 	msg += fmt.Sprintf(" \u00b7 $%.6f", u.Cost(model.Cost))
 	fmt.Println(msg)
-}
-
-type OutputItem struct {
-	Type      string `json:"type"`
-	CallID    string `json:"call_id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-	Content   []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"content"`
 }
 
 type ToolOutput struct {

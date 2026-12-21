@@ -130,7 +130,7 @@ func (agent *Agent) scmLLMCall(scm *scheme.Scheme, args []scheme.Value) (
 			if err != nil {
 				return nil, err
 			}
-			cb.Add(scheme.String(item.Name), args)
+			cb.Add(scheme.String(item.Name), scheme.String(item.CallID), args)
 
 			result.Add(scheme.NewPair(agent.symFunctionCall, cb.B()))
 		}
@@ -173,7 +173,7 @@ var schemeTools = []Tool{
 		Description: `Evaluate Scheme source code 'src'.
 The source code evaluated in R6RS compatible Scheme environment and
 its result is returned as the tool result. The result can be:
- - success: result of the successful Scheme code evaluation
+ - result: result of the successful Scheme code evaluation
  - error: Scheme error message.
 `,
 		Strict: true,
