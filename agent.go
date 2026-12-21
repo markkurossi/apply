@@ -181,7 +181,6 @@ func jsonToAssoc(input string) (scheme.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Printf("args: %v\n", args)
 
 	return mapToValue(args)
 }

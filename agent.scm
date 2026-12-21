@@ -28,15 +28,15 @@
 ;;
 ;;   ('tool-result (<call-id> . <call-result>)...)
 (define (agent-loop inputs)
-  (display "agent-loop: inputs=") (display inputs) (newline)
-  (let* ((resp (llm-call inputs previous-response-id))
-         (idp (assoc 'id resp))
+  (newline)
+  (agent::loop inputs previous-response-id))
+
+(define (agent::loop inputs response-id)
+  (let* ((resp (llm-call inputs response-id))
          (tool-outputs '())
          (messages ""))
-    (if idp
-        (set! previous-response-id (cdr idp)))
 
-    (display "resp: ") (display resp) (newline)
+    ;; (display "resp: ") (display resp) (newline)
 
     ;; The response is either message:
     ;;
@@ -53,8 +53,9 @@
 
     ;; Process output items (after the (id . "<response-id">) pair).
     (for-each (lambda (item)
-                (display item) (newline)
                 (cond
+                 ((symbol=? (car item) 'id)
+                  (set! response-id (cdr item)))
                  ((symbol=? (car item) 'message)
                   (case (cadr item)
                     (("output_text")
@@ -69,19 +70,26 @@
                   (let ((call-id     (caddr item))
                         (call-result (function-call (cadr item)
                                                     (cdddr item))))
-                    (display "  ⇒ ") (display call-result) (newline)
+                    (display "  ↳ ") (display call-result) (newline)
                     (set! tool-outputs
                           (cons (cons call-id call-result) tool-outputs))
                     ))
                  (else
                   (display "unknown output item: ") (display (car item))
                   (newline))))
-              (cdr resp))
+              resp)
 
     (if (null? tool-outputs)
-        messages
         (begin
-          (agent-loop (cons 'tool-result tool-outputs))
+          ;; Completed assistant turn. Commit converstation state.
+          (set! previous-response-id response-id)
+
+          ;; Save agent context size based tokens from the last
+          ;; response.
+          ;; XXX
+          messages)
+        (begin
+          (agent::loop (cons 'tool-result tool-outputs) response-id)
           ))))
 
 (define (function-call name arguments)
@@ -93,7 +101,7 @@
      (string-append "error: unknown function" name))))
 
 (define (scheme-eval arguments)
-  (display "  λ args: ") (display arguments) (newline)
+  (display "  ⚒ λ(") (display arguments) (display ")") (newline)
 
   ;; Catch and return all errors from the Scheme eval.
   (with-exception-handler
