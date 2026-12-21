@@ -7,7 +7,7 @@
 package main
 
 import (
-	"context"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +24,11 @@ import (
 	"github.com/peterh/liner"
 )
 
+// prompts hold Apply's system prompts.
+//
+//go:embed prompts/*.md
+var prompts embed.FS
+
 type Agent struct {
 	model  ModelInfo
 	client *http.Client
@@ -34,6 +39,13 @@ type Agent struct {
 	symID           *scheme.Symbol
 	symMessage      *scheme.Symbol
 	symFunctionCall *scheme.Symbol
+
+	symUsage           *scheme.Symbol
+	symInputTokens     *scheme.Symbol
+	symOutputTokens    *scheme.Symbol
+	symTotalTokens     *scheme.Symbol
+	symCachedTokens    *scheme.Symbol
+	symReasoningTokens *scheme.Symbol
 
 	r *glamour.TermRenderer
 
@@ -211,100 +223,6 @@ func executeTool(name string, arguments string) (string, error) {
 	}
 }
 
-var systemPrompt = `You are a helpful assistant.
-Use available tools when they are useful.
-Explain your results clearly.`
-
-func (agent *Agent) Run(ctx context.Context, question string) (string, error) {
-	previousResponseID := agent.previousResponseID
-
-	req := APIRequest{
-		Model:        agent.model.Name,
-		Instructions: systemPrompt,
-		Input: []Message{
-			Message{
-				Role:    "user",
-				Content: question,
-			},
-		},
-		Tools:              agent.Tools(),
-		PreviousResponseID: previousResponseID,
-	}
-
-	const maxIterations = 10
-
-	for iteration := 0; iteration < maxIterations; iteration++ {
-		response, err := agent.Request(ctx, req)
-		if err != nil {
-			return "", err
-		}
-		agent.previousResponseID = response.ID
-
-		// Account for every API request, including tool calls.
-		var stats UsageStats
-		stats.Add(response.Usage)
-		agent.stats.Add(response.Usage)
-		stats.Print(agent.model, "  ∑")
-
-		// Advance the local response chain.
-		previousResponseID = response.ID
-
-		var outputs []ToolOutput
-		var answer string
-
-		for _, item := range response.Output {
-			switch item.Type {
-			case "message":
-				for _, content := range item.Content {
-					if content.Type == "output_text" {
-						answer += content.Text
-					}
-				}
-
-			case "function_call":
-				fmt.Printf("  ⚒ %s(%s)\n", item.Name, item.Arguments)
-				result, err := executeTool(item.Name, item.Arguments)
-				if err != nil {
-					result = "Tool error: " + err.Error()
-				}
-
-				fmt.Printf("  ↳ %s\n", result)
-
-				outputs = append(outputs, ToolOutput{
-					Type:   "function_call_output",
-					CallID: item.CallID,
-					Output: result,
-				})
-			}
-		}
-
-		// Completed assistant turn: commit conversation state.
-		if len(outputs) == 0 {
-			agent.previousResponseID = response.ID
-
-			contextTokens := response.Usage.TotalTokens
-			if contextTokens == 0 {
-				contextTokens = response.Usage.InputTokens +
-					response.Usage.OutputTokens
-			}
-			agent.contextSize = TokenCount(contextTokens)
-
-			return answer, nil
-		}
-
-		// Continue with the tool results.
-		req = APIRequest{
-			Model:              agent.model.Name,
-			PreviousResponseID: previousResponseID,
-			Instructions:       systemPrompt,
-			Input:              outputs,
-			Tools:              agent.Tools(),
-		}
-	}
-
-	return "", fmt.Errorf("maximum agent iterations exceeded")
-}
-
 var allowedEnv = map[string]bool{
 	"TERM_PROGRAM": true,
 	"SHELL":        true,
@@ -316,8 +234,6 @@ var allowedEnv = map[string]bool{
 }
 
 func main() {
-	ctx := context.Background()
-
 	agent, err := NewAgent(models[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -374,7 +290,7 @@ Control commands start with /, type '/help' for details.
 			continue
 		}
 
-		answer, err := agent.Run(ctx, line)
+		answer, err := agent.RunScheme(line)
 		if err != nil {
 			reportError(err)
 			continue
@@ -396,19 +312,6 @@ func (agent *Agent) handleControl(line string) error {
 		agent.previousResponseID = ""
 		agent.contextSize = 0
 		fmt.Printf("context window reset\n")
-
-	case strings.HasPrefix(line, "/scheme"):
-		answer, err := agent.RunScheme(line[7:])
-		if err != nil {
-			return err
-		}
-		out, _ := agent.r.Render(answer)
-
-		fmt.Println()
-		fmt.Printf("\u21D2 %v\n", strings.TrimSpace(out))
-		agent.stats.Print(agent.model, "\u222b")
-		agent.PrintContext()
-		fmt.Println()
 
 	default:
 		return fmt.Errorf("unknown commmand: %v", line)

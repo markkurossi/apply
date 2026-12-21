@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/markkurossi/scheme"
 	"github.com/markkurossi/scheme/types"
@@ -27,6 +28,13 @@ func (agent *Agent) InitScheme() error {
 	agent.symMessage = env.Intern("message")
 	agent.symFunctionCall = env.Intern("function-call")
 
+	agent.symUsage = env.Intern("usage")
+	agent.symInputTokens = env.Intern("input-tokens")
+	agent.symOutputTokens = env.Intern("output-tokens")
+	agent.symTotalTokens = env.Intern("total-tokens")
+	agent.symCachedTokens = env.Intern("cachded-tokens")
+	agent.symReasoningTokens = env.Intern("reasoning-tokens")
+
 	err = env.DefineBuiltin(scheme.Builtin{
 		Name: "llm-call",
 		Args: []string{
@@ -36,9 +44,33 @@ func (agent *Agent) InitScheme() error {
 		Return: types.Any,
 		Native: agent.scmLLMCall,
 		Doc: scheme.Scmdoc{
-			Name: "llm-call",
-			Type: "procedure",
-			Doc:  `Make a call to the LLM API with <inputs> and <previous-response-id>`,
+			Doc: `Make a call to the LLM API with <inputs> and <previous-response-id>`,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	err = env.DefineBuiltin(scheme.Builtin{
+		Name:   "set-context-size!",
+		Args:   []string{"size<int>"},
+		Return: types.Any,
+		Native: agent.scmSetContextSize,
+		Doc: scheme.Scmdoc{
+			Doc: `Set the session context window size to size.`,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	err = env.DefineBuiltin(scheme.Builtin{
+		Name:   "current-time",
+		Return: types.InexactInteger,
+		Native: func(scm *scheme.Scheme, args []scheme.Value) (
+			scheme.Value, error) {
+			return scheme.Int(time.Now().Unix()), nil
+		},
+		Doc: scheme.Scmdoc{
+			Doc: `Returns the current system time as an exact integer representing the number of seconds elapsed since the Unix epoch (1970-01-01 00:00:00 UTC), excluding leap seconds.`,
 		},
 	})
 	if err != nil {
@@ -90,9 +122,14 @@ func (agent *Agent) scmLLMCall(scm *scheme.Scheme, args []scheme.Value) (
 	if scheme.IsSymbol(inputs[0], "message") {
 		var msgs []Message
 		if len(prevID) == 0 {
+			systemPrompt, err := prompts.ReadFile("prompts/system.md")
+			if err != nil {
+				return nil, err
+			}
+
 			msgs = append(msgs, Message{
 				Role:    "developer",
-				Content: systemPrompt,
+				Content: string(systemPrompt),
 			})
 		}
 		for i := 1; i < len(inputs); i++ {
@@ -151,28 +188,53 @@ func (agent *Agent) scmLLMCall(scm *scheme.Scheme, args []scheme.Value) (
 	for _, item := range resp.Output {
 		switch item.Type {
 		case "message":
-			var cb scheme.ListBuilder
+			var lb scheme.ListBuilder
 			for _, content := range item.Content {
-				cb.AddPair(scheme.NewPair(
+				lb.AddPair(scheme.NewPair(
 					scheme.String(content.Type),
 					scheme.String(content.Text)))
 			}
-			result.Add(scheme.NewPair(agent.symMessage, cb.B()))
+			result.Add(scheme.NewPair(agent.symMessage, lb.B()))
 
 		case "function_call":
-			var cb scheme.ListBuilder
+			var lb scheme.ListBuilder
 
 			args, err := jsonToAssoc(item.Arguments)
 			if err != nil {
 				return nil, err
 			}
-			cb.Add(scheme.String(item.Name), scheme.String(item.CallID), args)
+			lb.Add(scheme.String(item.Name), scheme.String(item.CallID), args)
 
-			result.Add(scheme.NewPair(agent.symFunctionCall, cb.B()))
+			result.Add(scheme.NewPair(agent.symFunctionCall, lb.B()))
 		}
 	}
 
+	// Usage status.
+	var lb scheme.ListBuilder
+	lb.Add(scheme.NewPair(agent.symInputTokens,
+		scheme.Int(resp.Usage.InputTokens)))
+	lb.Add(scheme.NewPair(agent.symOutputTokens,
+		scheme.Int(resp.Usage.OutputTokens)))
+	lb.Add(scheme.NewPair(agent.symTotalTokens,
+		scheme.Int(resp.Usage.TotalTokens)))
+	lb.Add(scheme.NewPair(agent.symCachedTokens,
+		scheme.Int(resp.Usage.InputTokensDetails.CachedTokens)))
+	lb.Add(scheme.NewPair(agent.symReasoningTokens,
+		scheme.Int(resp.Usage.OutputTokensDetails.ReasoningTokens)))
+	result.Add(scheme.NewPair(agent.symUsage, lb.B()))
+
 	return result.B(), nil
+}
+
+func (agent *Agent) scmSetContextSize(scm *scheme.Scheme, args []scheme.Value) (
+	scheme.Value, error) {
+	size, ok := args[0].(scheme.Int)
+	if !ok {
+		return nil, fmt.Errorf("invalid context size: %v", args[0])
+	}
+	agent.contextSize = TokenCount(size)
+
+	return nil, nil
 }
 
 func jsonToAssoc(input string) (scheme.Value, error) {
