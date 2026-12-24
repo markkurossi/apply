@@ -8,15 +8,119 @@ package main
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"time"
 
+	"charm.land/glamour/v2"
+	"charm.land/glamour/v2/ansi"
+	"charm.land/glamour/v2/styles"
 	"github.com/markkurossi/scheme"
 	"github.com/markkurossi/scheme/types"
 )
 
-func (agent *Agent) InitScheme() error {
+// prompts hold Apply's system prompts.
+//
+//go:embed prompts/*.md
+var prompts embed.FS
+
+type Agent struct {
+	model  ModelInfo
+	client *http.Client
+	apiKey string
+
+	scm             *scheme.Scheme
+	scmAgentLoop    scheme.Value
+	symID           *scheme.Symbol
+	symMessage      *scheme.Symbol
+	symFunctionCall *scheme.Symbol
+
+	symUsage           *scheme.Symbol
+	symInputTokens     *scheme.Symbol
+	symOutputTokens    *scheme.Symbol
+	symTotalTokens     *scheme.Symbol
+	symCachedTokens    *scheme.Symbol
+	symReasoningTokens *scheme.Symbol
+
+	r *glamour.TermRenderer
+
+	previousResponseID string
+
+	contextSize TokenCount
+	stats       UsageStats
+}
+
+func boolPtr(b bool) *bool {
+	return &b
+}
+
+func NewAgent(apiKey string, model ModelInfo) (*Agent, error) {
+
+	// Start with NoTTYStyleConfig so there are zero hardcoded colors
+	cfg := styles.NoTTYStyleConfig
+
+	// Enable standard xterm bold and italic codes
+	cfg.Strong = ansi.StylePrimitive{Bold: boolPtr(true)}
+	cfg.Emph = ansi.StylePrimitive{Italic: boolPtr(true)}
+
+	// Optional: make headings bold without adding color
+	cfg.Heading.Bold = boolPtr(true)
+	cfg.H1.Bold = boolPtr(true)
+	cfg.H2.Bold = boolPtr(true)
+	cfg.H3.Bold = boolPtr(true)
+
+	// Optional: keep inline code clean without background color
+	cfg.Code = ansi.StyleBlock{
+		StylePrimitive: ansi.StylePrimitive{
+			Prefix: "`",
+			Suffix: "`",
+		},
+	}
+
+	r, err := glamour.NewTermRenderer(
+		glamour.WithStyles(cfg),
+		glamour.WithWordWrap(80),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	agent := &Agent{
+		model: model,
+		client: &http.Client{
+			Timeout: 120 * time.Second,
+		},
+		apiKey: apiKey,
+		r:      r,
+	}
+	err = agent.initScheme()
+	if err != nil {
+		return nil, err
+	}
+
+	return agent, nil
+}
+
+func (agent *Agent) Printf(format string, args ...interface{}) {
+	agent.Print(fmt.Sprintf(format, args...))
+}
+
+func (agent *Agent) Print(msg string) {
+	out, _ := agent.r.Render(msg)
+	fmt.Print(out)
+}
+
+func (agent *Agent) PrintContext() {
+	utilization := float64(agent.contextSize) /
+		float64(agent.model.ContextWindow)
+
+	fmt.Printf("\u29c9 %.2f%% \u00b7 %v/%v\n",
+		utilization*100, agent.contextSize, agent.model.ContextWindow)
+}
+
+func (agent *Agent) initScheme() error {
 	params := scheme.Params{}
 	scm, err := scheme.NewWithParams(params)
 	if err != nil {
@@ -67,6 +171,24 @@ func (agent *Agent) InitScheme() error {
 		Return: types.InexactInteger,
 		Native: func(scm *scheme.Scheme, args []scheme.Value) (
 			scheme.Value, error) {
+
+			// XXX check SRFI time.Now().UTC().Format(time.RFC3339), nil
+
+			return scheme.Int(time.Now().Unix()), nil
+		},
+		Doc: scheme.Scmdoc{
+			Doc: `Returns the current system time as an exact integer representing the number of seconds elapsed since the Unix epoch (1970-01-01 00:00:00 UTC), excluding leap seconds.`,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	err = env.DefineBuiltin(scheme.Builtin{
+		Name:   "print",
+		Return: types.Any,
+		Native: func(scm *scheme.Scheme, args []scheme.Value) (
+			scheme.Value, error) {
+			// XXX this is agent.scmPrint
 			return scheme.Int(time.Now().Unix()), nil
 		},
 		Doc: scheme.Scmdoc{
@@ -81,7 +203,6 @@ func (agent *Agent) InitScheme() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("agent.scm \u21D2 %v\n", v)
 
 	agent.scm = scm
 	agent.scmAgentLoop = v
@@ -116,7 +237,7 @@ func (agent *Agent) scmLLMCall(scm *scheme.Scheme, args []scheme.Value) (
 	req := APIRequest{
 		Model:              agent.model.Name,
 		PreviousResponseID: string(prevID),
-		Tools:              schemeTools,
+		Tools:              agentTools,
 	}
 
 	if scheme.IsSymbol(inputs[0], "message") {
@@ -263,7 +384,7 @@ func mapToValue(m map[string]any) (scheme.Value, error) {
 	return lb.B(), nil
 }
 
-var schemeTools = []Tool{
+var agentTools = []Tool{
 	{
 		Type: "function",
 		Name: "scheme_eval",

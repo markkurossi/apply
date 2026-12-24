@@ -7,221 +7,13 @@
 package main
 
 import (
-	"embed"
-	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
-	"strconv"
 	"strings"
-	"time"
 
-	"charm.land/glamour/v2"
-	"charm.land/glamour/v2/ansi"
-	"charm.land/glamour/v2/styles"
-	"github.com/markkurossi/scheme"
 	"github.com/peterh/liner"
 )
-
-// prompts hold Apply's system prompts.
-//
-//go:embed prompts/*.md
-var prompts embed.FS
-
-type Agent struct {
-	model  ModelInfo
-	client *http.Client
-	apiKey string
-
-	scm             *scheme.Scheme
-	scmAgentLoop    scheme.Value
-	symID           *scheme.Symbol
-	symMessage      *scheme.Symbol
-	symFunctionCall *scheme.Symbol
-
-	symUsage           *scheme.Symbol
-	symInputTokens     *scheme.Symbol
-	symOutputTokens    *scheme.Symbol
-	symTotalTokens     *scheme.Symbol
-	symCachedTokens    *scheme.Symbol
-	symReasoningTokens *scheme.Symbol
-
-	r *glamour.TermRenderer
-
-	previousResponseID string
-
-	contextSize TokenCount
-	stats       UsageStats
-}
-
-func boolPtr(b bool) *bool {
-	return &b
-}
-
-func NewAgent(model ModelInfo) (*Agent, error) {
-	key := os.Getenv("OPENAI_API_KEY")
-	if key == "" {
-		return nil, fmt.Errorf("OPENAI_API_KEY is not set")
-	}
-
-	// Start with NoTTYStyleConfig so there are zero hardcoded colors
-	cfg := styles.NoTTYStyleConfig
-
-	// Enable standard xterm bold and italic codes
-	cfg.Strong = ansi.StylePrimitive{Bold: boolPtr(true)}
-	cfg.Emph = ansi.StylePrimitive{Italic: boolPtr(true)}
-
-	// Optional: make headings bold without adding color
-	cfg.Heading.Bold = boolPtr(true)
-	cfg.H1.Bold = boolPtr(true)
-	cfg.H2.Bold = boolPtr(true)
-	cfg.H3.Bold = boolPtr(true)
-
-	// Optional: keep inline code clean without background color
-	cfg.Code = ansi.StyleBlock{
-		StylePrimitive: ansi.StylePrimitive{
-			Prefix: "`",
-			Suffix: "`",
-		},
-	}
-
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(cfg),
-		glamour.WithWordWrap(80),
-	)
-	if err != nil {
-		panic(err)
-	}
-
-	agent := &Agent{
-		model: model,
-		client: &http.Client{
-			Timeout: 120 * time.Second,
-		},
-		apiKey: key,
-		r:      r,
-	}
-	err = agent.InitScheme()
-	if err != nil {
-		return nil, err
-	}
-
-	return agent, nil
-}
-
-func (agent *Agent) Printf(format string, args ...interface{}) {
-	out, _ := agent.r.Render(fmt.Sprintf(format, args...))
-	fmt.Print(out)
-}
-
-func (agent *Agent) PrintContext() {
-	utilization := float64(agent.contextSize) /
-		float64(agent.model.ContextWindow)
-
-	fmt.Printf("\u29c9 %.2f%% \u00b7 %v/%v\n",
-		utilization*100, agent.contextSize, agent.model.ContextWindow)
-}
-
-func (agent *Agent) Tools() []Tool {
-	return []Tool{
-		{
-			Type:        "function",
-			Name:        "calculate",
-			Description: "Calculate a mathematical expression involving two numbers.",
-			Strict:      true,
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"a": map[string]any{
-						"type": "number",
-					},
-					"b": map[string]any{
-						"type": "number",
-					},
-					"operation": map[string]any{
-						"type": "string",
-						"enum": []string{
-							"add",
-							"subtract",
-							"multiply",
-							"divide",
-						},
-					},
-				},
-				"required": []string{
-					"a",
-					"b",
-					"operation",
-				},
-				"additionalProperties": false,
-			},
-		},
-		{
-			Type:        "function",
-			Name:        "get_current_time",
-			Description: "Get the current UTC date and time.",
-			Strict:      true,
-			Parameters: map[string]any{
-				"type":                 "object",
-				"properties":           map[string]any{},
-				"required":             []string{},
-				"additionalProperties": false,
-			},
-		},
-	}
-}
-
-func executeTool(name string, arguments string) (string, error) {
-	switch name {
-
-	case "calculate":
-		var args struct {
-			A         float64 `json:"a"`
-			B         float64 `json:"b"`
-			Operation string  `json:"operation"`
-		}
-
-		if err := json.Unmarshal([]byte(arguments), &args); err != nil {
-			return "", err
-		}
-
-		var result float64
-
-		switch args.Operation {
-		case "add":
-			result = args.A + args.B
-
-		case "subtract":
-			result = args.A - args.B
-
-		case "multiply":
-			result = args.A * args.B
-
-		case "divide":
-			if args.B == 0 {
-				return "", fmt.Errorf("division by zero")
-			}
-			result = args.A / args.B
-
-		default:
-			return "", fmt.Errorf(
-				"unknown operation: %s",
-				args.Operation,
-			)
-		}
-
-		return strconv.FormatFloat(
-			result, 'f', -1, 64,
-		), nil
-
-	case "get_current_time":
-		return time.Now().UTC().Format(time.RFC3339), nil
-
-	default:
-		return "", fmt.Errorf("unknown tool: %s", name)
-	}
-}
 
 var allowedEnv = map[string]bool{
 	"TERM_PROGRAM": true,
@@ -234,12 +26,18 @@ var allowedEnv = map[string]bool{
 }
 
 func main() {
-	agent, err := NewAgent(models[1])
+	apiKey := os.Getenv("OPENAI_API_KEY")
+	if len(apiKey) == 0 {
+		fmt.Fprintln(os.Stderr, "OPENAI_API_KEY is not set")
+		os.Exit(1)
+	}
+	agent, err := NewAgent(apiKey, models[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
+	// Clear all but whitelisted environment variables.
 	for _, envvar := range os.Environ() {
 		idx := strings.IndexByte(envvar, '=')
 		if idx <= 0 {
