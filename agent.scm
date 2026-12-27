@@ -161,13 +161,21 @@
   ;; Catch and return all errors from the Scheme eval.
   (with-exception-handler
    (lambda (con)
-     (display "Agent error:") (newline)
-     (display " - message   : ") (display (error-message con)) (newline)
-     (display " - location  : ") (display (error-location con)) (newline)
-     (display " - who       : ") (display (error-who con)) (newline)
-     (display " - irritants : ") (display (error-irritants con)) (newline)
-     (string-append "error: " (error-message con))
-     )
+     (let ((err-msg (error-message con))
+           (err-loc (error-location con))
+           (err-who (error-who con))
+           (err-irr (error-irritants con)))
+       (display "Agent error:") (newline)
+       (display " - message   : ") (display err-msg) (newline)
+       (display " - location  : ") (display err-loc) (newline)
+       (display " - who       : ") (display err-who) (newline)
+       (display " - irritants : ") (display err-irr) (newline)
+       (string-append
+        "error: " err-msg "\n"
+        (if (string? err-loc)
+            (string-append "Location: " err-loc "\n")
+            "")
+        )))
    (lambda ()
      (let ((src (assoc "src" arguments)))
        (if (not src)
