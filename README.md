@@ -1,5 +1,9 @@
 # Apply
 
+<p align="center">
+  <img src="apply.png" width="320">
+</p>
+
 Apply is a minimalist LLM agent harness implemented in Go, built
 around an embedded [R6RS
 Scheme](https://github.com/markkurossi/scheme) compiler and bytecode
