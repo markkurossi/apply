@@ -4,10 +4,16 @@
 ;; All rights reserved.
 ;;
 
-(import (rnrs lists) (scheme help)
+(import (rnrs lists)
+        (scheme eval)
+        (scheme help)
+        (filepath walk)
         (srfi 13)                       ; string-pad
         (srfi 28)                       ; format
+        (srfi 98)                       ; environment variables
         )
+
+(define verbose #f)
 
 (display "Apply Scheme Agent") (newline)
 
@@ -16,7 +22,7 @@
 ;; 1) Create Scheme agent state object so that we can run multiple
 ;; parallel agents. The state should contain:
 ;;
-;;  - previoius-response-id
+;;  - previous-response-id
 ;;  - next-eval-id
 ;;  - agent-environment
 ;;
@@ -37,7 +43,30 @@
 (define next-eval-id 0)
 
 ;; Defines the agent's global environment.
-(define agent-environment (interaction-environment))
+(define agent-environment
+  (environment
+   '(rnrs base)
+   '(rnrs bytevectors)
+   '(only (rnrs files) file-exists? file-directory? file-regular?
+          file-symbolic-link? current-directory directory-list)
+   '(rnrs io ports)
+   '(rnrs io simple)
+   '(rnrs lists)
+   '(rnrs mutable-pairs)
+   '(rnrs mutable-strings)
+   '(only (rnrs programs) command-line)
+   '(rnrs sorting)
+   '(rnrs unicode)
+   '(srfi 13)
+   '(srfi 28)
+   '(srfi 98)
+   '(only (scheme eval) environment-symbols symbol-info)
+   '(scheme help)
+   '(filepath walk)
+  ))
+
+(define-top-level-value 'current-time current-time agent-environment)
+(define-top-level-value 'agent-environment agent-environment agent-environment)
 
 ;; Agent loop calls LLM API with inputs, processes the LLM outputs,
 ;; and makes subsequent calls as long as LLM asks the agent to make
@@ -46,11 +75,24 @@
 ;;
 ;;  - user messages:
 ;;
-;;   (message <prompt>...)
+;;      (message <prompt>...)
 ;;
 ;;  - tool results:
 ;;
-;;   (tool-result (<call-id> . <call-result>)...)
+;;      (tool-result <call-result>...)
+;;
+;;    each <call-result> is either a success:
+;;
+;;      (<call-id> #t "<output-value>")
+;;
+;;    or a failure:
+;;
+;;      (<call-id> #f <category> <message> <location>)
+;;
+;;    where location is:
+;;
+;;      () or "<source>:<line>[:<column>]"
+;;
 (define (agent-loop inputs)
   (newline)
   (agent::loop inputs previous-response-id))
@@ -111,7 +153,9 @@
                   (let ((call-id     (caddr item))
                         (call-result (agent::function-call (cadr item)
                                                            (cdddr item))))
-                    (display "  ↳ ") (display call-result) (newline)
+                    (display "  ↳ ")
+                    (agent::print-call-result call-result)
+                    (newline)
                     (set! tool-outputs
                           (cons (cons call-id call-result) tool-outputs))
                     ))
@@ -153,33 +197,32 @@
      (agent::scheme-eval arguments))
     (else
      (display "unknown function: ") (display name) (newline)
-     (string-append "error: unknown function" name))))
+     (agent::error (string-append "| unknown function: " name) '())
+     )))
 
 (define (agent::scheme-eval arguments)
-  (display "  ⚒ λ(") (display arguments) (display ")") (newline)
+  (let ((src (assoc "src" arguments)))
+    (display "  ⚒ λ ")
+    (display (msg-truncate (if src (cdr src) "") 70))
+    (newline)
 
-  ;; Catch and return all errors from the Scheme eval.
-  (with-exception-handler
-   (lambda (con)
-     (let ((err-msg (error-message con))
-           (err-loc (error-location con))
-           (err-who (error-who con))
-           (err-irr (error-irritants con)))
-       (display "Agent error:") (newline)
-       (display " - message   : ") (display err-msg) (newline)
-       (display " - location  : ") (display err-loc) (newline)
-       (display " - who       : ") (display err-who) (newline)
-       (display " - irritants : ") (display err-irr) (newline)
-       (string-append
-        "error: " err-msg "\n"
-        (if (string? err-loc)
-            (string-append "Location: " err-loc "\n")
-            "")
-        )))
-   (lambda ()
-     (let ((src (assoc "src" arguments)))
+    ;; Catch and return all errors from the Scheme eval.
+    (with-exception-handler
+     (lambda (con)
+       (let ((err-msg (error-message con))
+             (err-loc (error-location con))
+             (err-who (error-who con))
+             (err-irr (error-irritants con)))
+         ;; (display "Agent error:") (newline)
+         ;; (display " - message   : ") (display err-msg) (newline)
+         ;; (display " - location  : ") (display err-loc) (newline)
+         ;; (display " - who       : ") (display err-who) (newline)
+         ;; (display " - irritants : ") (display err-irr) (newline)
+         (agent::error err-msg err-loc)
+         ))
+     (lambda ()
        (if (not src)
-           "error: no Scheme source provided"
+           (agent::error "| no Scheme source provided" '())
            (let ((input (open-string-input-port (cdr src)))
                  (result #f))
 
@@ -193,9 +236,58 @@
                (unless (eof-object? form)
                  (set! result (eval form agent-environment))
                  (loop (get-datum input))))
-             (string-append "result: " (any->string result))
+             (list #t (any->string result))
              ))))
    ))
+
+(define (agent::error msg loc)
+  (let ((parts (agent::parse-error msg)))
+    (list #f (car parts) (cdr parts) loc)))
+
+(define (agent::parse-error msg)
+  (if (or (< (string-length msg) 2)
+          (not (char=? (string-ref msg 1) #\space)))
+      (cons "error" msg)
+      (cons (case (string-ref msg 0)
+              ((#\x2260) "syntax error")
+              ((#\x22a2) "type error")
+              ((#\x22a5) "vm error")
+              ((#\|)     "harness error")
+              (else      "error"))
+            (substring msg 2 (string-length msg)))))
+
+(define (agent::print-call-result call-result)
+  (if (car call-result)
+      (let ((msg (cadr call-result)))
+        ;; #t "<output-value>"
+        (display "\x2713; ")
+        (if (string? msg)
+            (display (msg-truncate msg 70))
+            (display call-result))
+        )
+      (begin
+        ;; #f <category> <message> <location>
+        (display "\x2717; ")
+        (display (cadr call-result)) (display " ")
+        (display (caddr call-result))
+        )))
+
+(define (msg-truncate msg limit)
+  (let ((l (string-length msg)))
+    (if (<= l limit)
+        msg
+        (letrec ((loop (lambda (length suffix-length)
+                         (if (< l length)
+                             (string-append (substring msg 0
+                                                       (- limit suffix-length))
+                                            "\x2026;"
+                                            (number->string
+                                             (- l
+                                                (- limit suffix-length)))
+                                            "B")
+                             (loop (* length 10) (+ suffix-length 1))))))
+          ;; Initial suffix: … 9 B
+          (loop 10 (+ 1 1 1))))))
 
 ;; Return the agent-loop so the Go harness can save its value.
 agent-loop

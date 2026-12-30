@@ -10,3 +10,24 @@ where LLM invocations act as first-class runtime primitives
 inspectable S-expressions inside the environment—enabling
 tail-recursive agent loops, dynamic subagent spawning, and full
 programmatic control over execution with minimal overhead.
+
+## Tool result envelope
+
+``` json
+{
+  "ok": true,
+  "result": "..."
+}
+```
+
+``` json
+{
+  "ok": false,
+  "error": {
+    "category": "...",
+    "message": "...",
+    "location": {},
+    "hint": "..."
+  }
+}
+```

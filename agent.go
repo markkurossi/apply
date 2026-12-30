@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"charm.land/glamour/v2"
@@ -121,7 +123,9 @@ func (agent *Agent) PrintContext() {
 }
 
 func (agent *Agent) initScheme() error {
-	params := scheme.Params{}
+	params := scheme.Params{
+		Permissions: scheme.PermFSRead,
+	}
 	scm, err := scheme.NewWithParams(params)
 	if err != nil {
 		return err
@@ -139,7 +143,7 @@ func (agent *Agent) initScheme() error {
 	agent.symCachedTokens = env.Intern("cachded-tokens")
 	agent.symReasoningTokens = env.Intern("reasoning-tokens")
 
-	err = env.DefineBuiltin(scheme.Builtin{
+	err = env.DefineBuiltin(nil, scheme.Builtin{
 		Name: "llm-call",
 		Args: []string{
 			"input<pair<symbol,?>",
@@ -154,7 +158,7 @@ func (agent *Agent) initScheme() error {
 	if err != nil {
 		return err
 	}
-	err = env.DefineBuiltin(scheme.Builtin{
+	err = env.DefineBuiltin(nil, scheme.Builtin{
 		Name:   "set-context-size!",
 		Args:   []string{"size<int>"},
 		Return: types.Any,
@@ -166,7 +170,7 @@ func (agent *Agent) initScheme() error {
 	if err != nil {
 		return err
 	}
-	err = env.DefineBuiltin(scheme.Builtin{
+	err = env.DefineBuiltin(nil, scheme.Builtin{
 		Name:   "current-time",
 		Return: types.InexactInteger,
 		Native: func(scm *scheme.Scheme, args []scheme.Value) (
@@ -183,7 +187,7 @@ func (agent *Agent) initScheme() error {
 	if err != nil {
 		return err
 	}
-	err = env.DefineBuiltin(scheme.Builtin{
+	err = env.DefineBuiltin(nil, scheme.Builtin{
 		Name:   "print",
 		Return: types.Any,
 		Native: func(scm *scheme.Scheme, args []scheme.Value) (
@@ -220,6 +224,65 @@ func (agent *Agent) RunScheme(prompt string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%v", v), nil
+}
+
+type ScmToolResult struct {
+	Ok     bool          `json:"ok"`
+	Result string        `json:"result,omitempty"`
+	Error  *ScmToolError `json:"error,omitempty"`
+}
+
+type ScmToolError struct {
+	Category string           `json:"category"`
+	Message  string           `json:"message"`
+	Location *ScmToolLocation `json:"location,omitempty"`
+}
+
+type ScmToolLocation struct {
+	Source string `json:"source"`
+	Line   int    `json:"line"`
+	Column int    `json:"column,omitempty"`
+}
+
+// parseLocation parses error location string in format:
+//
+//	"<source>:<line>[:<column>]"
+func parseLocation(loc string) *ScmToolLocation {
+	parts := strings.Split(loc, ":")
+
+	if len(parts) > 2 {
+		line, err := strconv.Atoi(parts[len(parts)-2])
+		if err != nil {
+			line, err := strconv.Atoi(parts[len(parts)-1])
+			if err != nil {
+				return nil
+			}
+			return &ScmToolLocation{
+				Source: strings.Join(parts[:len(parts)-1], ":"),
+				Line:   line,
+			}
+		}
+		col, err := strconv.Atoi(parts[len(parts)-1])
+		if err != nil {
+			return nil
+		}
+		return &ScmToolLocation{
+			Source: strings.Join(parts[:len(parts)-2], ":"),
+			Line:   line,
+			Column: col,
+		}
+	}
+	if len(parts) > 1 {
+		line, err := strconv.Atoi(parts[len(parts)-1])
+		if err != nil {
+			return nil
+		}
+		return &ScmToolLocation{
+			Source: parts[0],
+			Line:   line,
+		}
+	}
+	return nil
 }
 
 func (agent *Agent) scmLLMCall(scm *scheme.Scheme, args []scheme.Value) (
@@ -266,24 +329,76 @@ func (agent *Agent) scmLLMCall(scm *scheme.Scheme, args []scheme.Value) (
 		req.Input = msgs
 	} else if scheme.IsSymbol(inputs[0], "tool-result") {
 		var outputs []ToolOutput
+
+		// Process all tool call result.
 		for i := 1; i < len(inputs); i++ {
-			pair, ok := inputs[i].(scheme.Pair)
-			if !ok {
+			result, ok := scheme.ListValues(inputs[i])
+			if !ok || len(result) < 3 {
 				return nil, fmt.Errorf("invalid tool result: %v", inputs[i])
 			}
-			callID, ok := pair.Car().(scheme.String)
+
+			callID, ok := result[0].(scheme.String)
 			if !ok {
-				return nil, fmt.Errorf("invalid call ID: %v", pair.Car())
+				return nil, fmt.Errorf("invalid call ID: %v", result[0])
 			}
-			result, ok := pair.Cdr().(scheme.String)
-			if !ok {
-				return nil, fmt.Errorf("invalid call result: %v", pair.Cdr())
-			}
-			outputs = append(outputs, ToolOutput{
+			output := ToolOutput{
 				Type:   "function_call_output",
 				CallID: string(callID),
-				Output: string(result),
-			})
+			}
+			var scmResult *ScmToolResult
+
+			success, ok := result[1].(scheme.Boolean)
+			if !ok {
+				return nil, fmt.Errorf("invalid succes: %v", result[1])
+			}
+			if success {
+				// (<call-id> #t "<output-value>")
+				val, ok := result[2].(scheme.String)
+				if !ok {
+					return nil, fmt.Errorf("invalid scheme result: %v",
+						result[2])
+				}
+				scmResult = &ScmToolResult{
+					Ok:     true,
+					Result: string(val),
+				}
+			} else {
+				// (<call-id> #f <category> <message> <location>)
+				if len(result) != 5 {
+					return nil, fmt.Errorf("invalid failed tool result: %v",
+						result)
+				}
+				cat, ok := result[2].(scheme.String)
+				if !ok {
+					return nil, fmt.Errorf("invalid error category: %v",
+						result[2])
+				}
+				msg, ok := result[3].(scheme.String)
+				if !ok {
+					return nil, fmt.Errorf("invalid error message: %v",
+						result[3])
+				}
+				loc, ok := result[4].(scheme.String)
+				if !ok {
+					return nil, fmt.Errorf("invalid error location: %v",
+						result[4])
+				}
+				scmResult = &ScmToolResult{
+					Ok: false,
+					Error: &ScmToolError{
+						Category: string(cat),
+						Message:  string(msg),
+						Location: parseLocation(string(loc)),
+					},
+				}
+			}
+			data, err := json.Marshal(scmResult)
+			if err != nil {
+				return nil, err
+			}
+			output.Output = string(data)
+
+			outputs = append(outputs, output)
 		}
 		req.Input = outputs
 	} else {
@@ -390,9 +505,29 @@ var agentTools = []Tool{
 		Name: "scheme_eval",
 		Description: `Evaluate Scheme source code 'src'.
 The source code evaluated in R6RS compatible Scheme environment and
-its result is returned as the tool result. The result can be:
- - result: result of the successful Scheme code evaluation
- - error: Scheme error message.
+its result is returned as the tool result.
+
+On successful call, the result is a JSON object in format:
+
+{
+    "ok":true,
+    "result":"<result value of the Scheme evaluation>"
+}
+
+On failure, the result is a JSON object in format:
+
+{
+    "ok":false,
+    "error":{
+        "category":"<error category>",
+        "message":"<error message>",
+        "location":{
+            "source":"<scheme source name>",
+            "line":line,
+            "column":column
+        }
+    }
+}
 `,
 		Strict: true,
 		Parameters: map[string]any{

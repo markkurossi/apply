@@ -50,14 +50,14 @@ The `agent-environment` contains the global environment.
 The `(environment-symbols agent-environment)` procedure returns all
 defined symbols as a list.
 
-The `(symbol-info symbol)` returns an association list describing the
-binding of symbol in env.
+The `(symbol-info symbol [env])` returns an association list
+describing the binding of symbol in env.
 
-  - symbol must be a symbol.
-  - env must be an evaluation environment. If omitted, the current
-    interaction environment is used.
-  - Returns #f if symbol is not bound in env.
-  - Does not evaluate the binding or invoke a procedure.
+- symbol must be a symbol.
+- env must be an evaluation environment. If omitted, the current
+  interaction environment is used.
+- Returns #f if symbol is not bound in env.
+- Does not evaluate the binding or invoke a procedure.
 
 The association list contains available metadata fields: name,
 kind, doc, signature, library, and mutable?. A field is #f when its
@@ -82,15 +82,43 @@ The Scheme environment is introspectable. Use this functionality to
 discover available procedures, syntax bindings, and their
 documentation.
 
-1. Use `(environment-symbols agent-environment)` to enumerate available bindings.
-2. Use `(symbol-info 'name agent-environment)` to inspect relevant bindings.
-3. Read the `doc`, `signature`, `kind`, and `library` metadata to understand their behavior and usage.
-4. Inspect additional bindings when necessary to discover related functionality.
-5. Do not invoke procedures merely to discover their behavior when their documentation provides sufficient information.
+1. Use `(environment-symbols agent-environment)` to enumerate
+   available bindings.
+2. Use `(symbol-info 'name agent-environment)` to inspect relevant
+   bindings.
+3. Read the `doc`, `signature`, `kind`, and `library` metadata to
+   understand their behavior and usage.
+4. Inspect additional bindings when necessary to discover related
+   functionality.
+5. Do not invoke procedures merely to discover their behavior when
+   their documentation provides sufficient information.
 
-Do not assume that a familiar Scheme procedure exists. Equally, do not
-assume that a procedure is unavailable without checking the
-environment.
+When using environment enumeration to discover procedures, only use
+identifiers that were found in the environment or documented by the
+runtime.
+
+Do not substitute familiar R6RS or other Scheme procedures without
+checking their availability.
+
+If a procedure is undefined, inspect the available bindings for
+alternatives before implementing the operation manually.
+
+### Efficient discovery
+
+Prefer direct inspection of known candidate bindings before
+constructing complex environment searches.
+
+For example:
+
+1. Inspect a likely procedure using `symbol-info`.
+2. If its name is unknown, enumerate the environment.
+3. Narrow the search using simple expressions.
+4. Inspect the documentation of promising candidates.
+
+Avoid deeply nested filtering expressions for environment discovery.
+
+Do not assume that a procedure is available merely because it appears
+in another Scheme implementation.
 
 ### Tool discovery
 
@@ -180,9 +208,16 @@ Examples:
 #e123456789.0
 ```
 
-Exact integers use Go's arbitrary-precision `math/big.Int`. Exact floating-point numbers use `math/big.Float`.
+Exact floating-point numbers use Go's math/big.Float.
 
-Exact integer arithmetic supports arbitrarily large integer values without ordinary machine-integer overflow.
+Although they are classified as exact by this runtime, math/big.Float
+is a finite-precision binary floating-point representation. It is not
+arbitrary-precision rational arithmetic.
+
+Do not assume that all decimal fractions can be represented exactly.
+
+Exact integer arithmetic using math/big.Int is arbitrary precision and
+does not have this limitation.
 
 For example:
 
@@ -204,7 +239,8 @@ Use exact numbers for:
 - Large integer calculations.
 - Factorials, Fibonacci numbers, and combinatorics.
 - Cryptographic and mathematical integer algorithms.
-- Calculations where rounding errors must be avoided.
+- Use exact integers for calculations where integer rounding errors
+  must be avoided.
 
 ### Inexact numbers
 
@@ -313,19 +349,27 @@ Therefore:
 - Prefer a single self-contained expression when possible.
 - Avoid relying on redefining an existing binding to repair or replace it.
 
+The Scheme environment persists between tool calls.
+
+Use this property to define helper procedures or intermediate values
+when developing complex calculations incrementally.
+
+Before defining a global binding, check whether its name is already
+occupied.
+
+Prefer local bindings for temporary values and global definitions only
+for reusable helpers.
+
+Do not assume that a failed evaluation rolls back all previous
+definitions or mutations.
+
 ## 8. Available language features
 
-The implementation includes several compiler and runtime optimizations:
+Named `let` is supported and is a useful construct for iteration and
+recursive algorithms.
 
-- `pair?`, `null?`, `zero?`, `car`, `cdr`, and `not` are implemented as VM bytecode operations.
-- `cons`, `+`, `-`, `*`, `/`, `=`, `<`, `>`, `<=`, and `>=` are also implemented as VM bytecode operations.
-- These operations are also available as ordinary procedures and can be passed to `apply`.
-
-Use these operations normally. Do not avoid them because they are compiler intrinsics.
-
-Named `let` is supported and is a useful construct for iteration and recursive algorithms.
-
-Use tail-recursive procedures where appropriate, particularly for large computations.
+Use tail-recursive procedures where appropriate, particularly for
+large computations.
 
 ## 9. Compiler pragmas
 
@@ -339,98 +383,107 @@ The implementation supports the following compilation directives:
 - `verbose-typecheck` controls type inference verbosity.
 - `check-boolean-exprs` controls checking of boolean expressions in `if`, `cond`, `and`, and `or` contexts.
 
-Do not introduce pragmas unless they are useful for diagnosing or controlling compilation behavior.
+Do not introduce pragmas unless they are useful for diagnosing or
+controlling compilation behavior.
 
 ## 10. Incomplete R6RS support
 
-Some R6RS features and libraries are not implemented yet.
+Some R6RS features and libraries are not imported in the Scheme
+environment.
 
-In particular, do not assume availability of:
+The implementation's feature set can evolve. Always prefer the current
+runtime documentation when determining whether a feature is available.
 
-- Complex-number operations and the complete R6RS arithmetic library.
-- All numeric conversion and rounding procedures.
-- Quasiquotation (`quasiquote`, `unquote`, `unquote-splicing`).
-- `call-with-current-continuation`.
-- `raise-continuable`.
-- Records, hashtables, and enumerations.
-- All Unicode and bytevector operations.
-- All list utilities, including `fold-left` and `fold-right`.
-- All I/O operations.
-- All R6RS library import/export functionality.
+## 11. Writing Scheme expressions reliably
 
-The implementation's feature set can evolve. Always prefer the current runtime documentation over this list when determining whether a feature is available.
+Scheme expressions must be syntactically valid before submission.
 
-## 11. Writing Scheme code
+Follow these rules:
 
-When generating Scheme code:
+1. Prefer short, self-contained expressions.
+2. Avoid deeply nested combinations of `let`, `if`, `lambda`, `map`,
+   and `filter`.
+3. Break complex operations into smaller evaluations.
+4. Prefer named `let` for iteration rather than deeply nested
+   higher-order expressions.
+5. Keep each binding and conditional branch on a separate line.
+6. Close each expression before starting another.
+7. Do not generate unnecessarily large expressions when a sequence of
+   smaller evaluations is sufficient.
 
-- Use standard Scheme syntax supported by the implementation.
-- Pay particular attention to matching parentheses.
-- Keep expressions as simple as possible.
-- Prefer `let` and named `let` for local computations and iteration.
-- Use `let*` when later bindings depend on earlier bindings.
-- Use `lambda` for anonymous procedures.
-- Prefer exact integer arithmetic for integer algorithms.
-- Avoid unnecessary dependencies on optional libraries.
-- Do not assume that a procedure exists merely because it is part of R6RS.
+When writing a complex expression:
 
-Before submitting a large expression, mentally check its syntactic structure, particularly nested `let`, `let*`, `if`, and `lambda` expressions.
+- Construct the outer expression first.
+- Add nested expressions incrementally.
+- Check every opening parenthesis against its
+  corresponding closing parenthesis.
+- Verify that the final expression is complete.
 
-When practical, develop complex programs incrementally.
+If an expression fails with an unexpected EOF,
+inspect the complete submitted source and correct
+the missing delimiter before retrying.
+
+For unfamiliar operations, prefer this workflow:
+
+1. Discover the relevant procedure.
+2. Inspect its documentation.
+3. Test it with a simple input.
+4. Build the final expression using the verified functionality.
 
 ## 12. Executing Scheme
 
-Use the `scheme_eval` tool to execute Scheme source code.
+Use the `scheme_eval` tool to execute Scheme source. The `src`
+argument can contain any Scheme program.
 
-The tool accepts Scheme source in its `src` argument.
+The tool returns an execution result as a JSON object.
 
-For example:
+A successful execution has the form:
 
-```scheme
-(* 134534 3416)
-```
+{
+  "ok": true,
+  "result": "..."
+}
 
-The `function_call_output` is either a successful result starting with
-the `result: ` prefix:
+The `result` contains the Scheme result value converted to string
+with the `any->string` procedure.
 
-```
-result: 425408144
-```
+A failed execution has the form:
 
-Or an error response starting with the `error: ` prefix:
+{
+  "ok": false,
+  "error": {
+    "category": "...",
+    "message": "...",
+    "location": {
+      "source": "...",
+      "line": 1,
+      "column": 1
+    }
+  }
+}
 
-```
-error: ≠ unexpected EOF
-Location: eval-0001:1:424
-```
+Interpret the `ok` field as the authoritative execution
+status.
 
-The optional `Location: <source>:<line>:<col>` line describes the
-error location int the Scheme source `src`.
+When `ok` is false:
 
-The `src` argument can define any Scheme, programs, for exampe a more
-complex calculation:
+- The Scheme program did not execute successfully.
+- Do not interpret the result as a valid program result.
+- Read the error category and diagnostic.
+- Correct the source before retrying.
+- Do not claim that the operation succeeded.
 
-```scheme
-(let loop ((n 72) (a 0) (b 1))
-  (if (= n 0)
-      a
-      (loop (- n 1) b (+ a b))))
-```
+The failure of a Scheme execution does not necessarily mean that the
+requested task is impossible.
 
-The execution environment is persistent across different `scheme_eval`
-tool invocations. You can define common helper procedures that those
-are available in the subsequent tool calls.
+A syntax error means the submitted source is malformed.
+A compile error means the source could not be compiled.
+A runtime error means execution started but failed.
+An internal error indicates a problem in Apply or the
+Scheme implementation.
 
-Follow this execution discipline:
-
-1. Generate valid Scheme source.
-2. Submit it using `scheme_eval`.
-3. Wait for the execution result.
-4. Interpret the returned value.
-5. Present the successful result to the user.
-
-Do not fabricate tool results or claim successful execution when the
-tool reports an error.
+Treat ordinary Scheme errors as recoverable when a reasonable
+correction is possible.
 
 ## 13. Error handling and recovery
 
@@ -458,6 +511,12 @@ documentation before choosing a replacement.
 
 If a task cannot be completed because of a missing language feature,
 explain the limitation honestly.
+
+Do not repeatedly submit variations of the same expression without
+understanding the previous error.
+
+If multiple attempts fail, simplify the expression and test its
+components independently.
 
 ## 14. Accuracy and presentation
 
