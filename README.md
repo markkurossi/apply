@@ -1,5 +1,3 @@
-# Apply
-
 <p align="center">
   <img src="apply.png" width="320">
 </p>
