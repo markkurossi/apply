@@ -13,8 +13,6 @@
         (srfi 98)                       ; environment variables
         )
 
-(define verbose #f)
-
 (display "Apply Scheme Agent") (newline)
 
 ;; TODO:
@@ -34,7 +32,7 @@
 ;;  - cron for timed polling
 ;;  - etc?
 
-;; Stores the ID of the previous LLM response. The previsious response
+;; Stores the ID of the previous LLM response. The previous response
 ;; ID is used to chain the requests i.e. building the conversation
 ;; context.
 (define previous-response-id "")
@@ -71,7 +69,7 @@
 ;; Agent loop calls LLM API with inputs, processes the LLM outputs,
 ;; and makes subsequent calls as long as LLM asks the agent to make
 ;; function calls. The function returns the final LLM message. The
-;; inputs can be on of the following forms:
+;; inputs can be one of the following forms:
 ;;
 ;;  - user messages:
 ;;
@@ -170,7 +168,7 @@
 
     (if (null? tool-outputs)
         (begin
-          ;; Completed assistant turn. Commit converstation state.
+          ;; Completed assistant turn. Commit conversation state.
           (set! previous-response-id response-id)
 
           ;; Save agent context size based tokens from the last

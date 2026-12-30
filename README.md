@@ -11,6 +11,10 @@ inspectable S-expressions inside the environment—enabling
 tail-recursive agent loops, dynamic subagent spawning, and full
 programmatic control over execution with minimal overhead.
 
+## TODO
+
+ - [ ] sexpr reader providing closing ')'s
+
 ## Tool result envelope
 
 ``` json

@@ -7,12 +7,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
-	"github.com/peterh/liner"
+	"github.com/hymkor/go-multiline-ny"
+	"github.com/nyaosorg/go-readline-ny/simplehistory"
 )
 
 var allowedEnv = map[string]bool{
@@ -52,17 +54,39 @@ func main() {
 	banner := `
 **Apply** - _A programmable runtime for LLM agents_.
 
-Type '/exit' to quit.
-Control commands start with /, type '/help' for details.
+Control commands start with /
+- /exit : quit
+- /help : show command help
+
+Line editing commands:
+- C-m or Enter      : Insert a linefeed
+- C-p or UP         : Move to the previous line
+- C-n or DOWN       : Move to the next line
+- C-j or Meta+Enter : Submit
+- C-c               : Abort
+- C-D with no chars : Quit
+- C-UP   or Meta-P  : Move to the previous history entry
+- C-DOWN or Meta-N  : Move to the next history entry
 `
 
 	agent.Printf("%s\n", banner)
 
-	rl := liner.NewLiner()
-	defer rl.Close()
+	ctx := context.Background()
+
+	var ed multiline.Editor
+	ed.SetPrompt(func(w io.Writer, lnum int) (int, error) {
+		if lnum == 0 {
+			return fmt.Fprintf(w, "apply> ")
+		}
+		return fmt.Fprintf(w, "%4d > ", lnum)
+	})
+
+	history := simplehistory.New()
+	ed.SetHistory(history)
+	ed.SetHistoryCycling(true)
 
 	for {
-		line, err := rl.Prompt("> ")
+		lines, err := ed.Read(ctx)
 		if err != nil {
 			if err == io.EOF {
 				fmt.Println("EOF")
@@ -71,9 +95,10 @@ Control commands start with /, type '/help' for details.
 			reportError(err)
 			continue
 		}
-		rl.AppendHistory(line)
-
+		line := strings.Join(lines, "\n")
 		line = strings.TrimSpace(line)
+		history.Add(line)
+
 		if line == "" {
 			continue
 		}
