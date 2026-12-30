@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -27,6 +28,11 @@ import (
 //
 //go:embed prompts/*.md
 var prompts embed.FS
+
+// scmSource holds Apply's Scheme source code.
+//
+//go:embed scm/*.scm
+var scmSource embed.FS
 
 type Agent struct {
 	model  ModelInfo
@@ -203,7 +209,12 @@ func (agent *Agent) initScheme() error {
 		return err
 	}
 
-	v, err := scm.EvalFile("agent.scm")
+	agentScmName := "scm/agent.scm"
+	agentScm, err := scmSource.ReadFile(agentScmName)
+	if err != nil {
+		return err
+	}
+	v, err := scm.Eval(agentScmName, bytes.NewReader(agentScm))
 	if err != nil {
 		return err
 	}
