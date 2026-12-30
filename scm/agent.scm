@@ -52,12 +52,10 @@
    '(rnrs lists)
    '(rnrs mutable-pairs)
    '(rnrs mutable-strings)
-   '(only (rnrs programs) command-line)
    '(rnrs sorting)
    '(rnrs unicode)
    '(srfi 13)
    '(srfi 28)
-   '(srfi 98)
    '(only (scheme eval) environment-symbols symbol-info)
    '(scheme help)
    '(filepath walk)
@@ -229,6 +227,8 @@
               (string-append "eval-" (string-pad (number->string next-eval-id)
                                                  4 #\0)))
              (set! next-eval-id (+ next-eval-id 1))
+
+             (set-port-infinite-rpar! input #t)
 
              (let loop ((form (get-datum input)))
                (unless (eof-object? form)
