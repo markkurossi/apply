@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -66,8 +68,13 @@ func boolPtr(b bool) *bool {
 
 func NewAgent(apiKey string, model ModelInfo) (*Agent, error) {
 
-	// Start with NoTTYStyleConfig so there are zero hardcoded colors
 	cfg := styles.NoTTYStyleConfig
+
+	// No indentation for text, keep the default indentation for code
+	// blocks.
+	zero := uint(0)
+	cfg.Document.Margin = &zero
+	// cfg.CodeBlock.StyleBlock.Margin = &zero
 
 	// Enable standard xterm bold and italic codes
 	cfg.Strong = ansi.StylePrimitive{Bold: boolPtr(true)}
@@ -129,8 +136,59 @@ func (agent *Agent) PrintContext() {
 }
 
 func (agent *Agent) initScheme() error {
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+
+	fs := scheme.NewFileSystem("/work")
+	root, err := os.OpenRoot(wd)
+	if err != nil {
+		return err
+	}
+	err = fs.Mount("work", scheme.NewFileMount(root, true, true, -1, -1))
+	if err != nil {
+		return err
+	}
+
+	homedir, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	applyHome := filepath.Join(homedir, ".apply")
+	err = os.Mkdir(applyHome, 0750)
+	if err != nil && !os.IsExist(err) {
+		return fmt.Errorf("failed to create %v: %v", applyHome, err)
+	}
+	root, err = os.OpenRoot(applyHome)
+	if err != nil {
+		return err
+	}
+	err = fs.Mount("home", scheme.NewFileMount(root, true, true, -1, -1))
+	if err != nil {
+		return err
+	}
+	err = os.Setenv("HOME", "/home")
+	if err != nil {
+		return err
+	}
+
+	goHome := filepath.Join(homedir, "go")
+	root, err = os.OpenRoot(goHome)
+	if err != nil {
+		return err
+	}
+	err = fs.Mount("go", scheme.NewFileMount(root, true, false, -1, -1))
+	if err != nil {
+		return err
+	}
+	err = os.Setenv("GOHOME", "/go")
+	if err != nil {
+		return err
+	}
+
 	params := scheme.Params{
-		Permissions: scheme.PermFSRead,
+		FS: fs,
 	}
 	scm, err := scheme.NewWithParams(params)
 	if err != nil {

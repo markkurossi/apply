@@ -10,10 +10,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"strings"
 
 	"github.com/hymkor/go-multiline-ny"
+	"github.com/markkurossi/apply/tavily"
 	"github.com/nyaosorg/go-readline-ny/simplehistory"
 )
 
@@ -27,12 +29,20 @@ var allowedEnv = map[string]bool{
 	"LC_CTYPE":     true,
 }
 
+var (
+	tavilyApiKey string
+)
+
 func main() {
 	apiKey := os.Getenv("OPENAI_API_KEY")
 	if len(apiKey) == 0 {
-		fmt.Fprintln(os.Stderr, "OPENAI_API_KEY is not set")
-		os.Exit(1)
+		log.Fatalf("OPENAI_API_KEY is not set")
 	}
+	tavilyApiKey = os.Getenv("TAVILY_API_KEY")
+	if len(apiKey) == 0 {
+		log.Fatalf("TAVILY_API_KEY is not set")
+	}
+
 	agent, err := NewAgent(apiKey, models[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -135,6 +145,9 @@ func (agent *Agent) handleControl(line string) error {
 		agent.previousResponseID = ""
 		agent.contextSize = 0
 		fmt.Printf("context window reset\n")
+
+	case strings.HasPrefix(line, "/search"):
+		tavily.Search(tavilyApiKey)
 
 	default:
 		return fmt.Errorf("unknown commmand: %v", line)

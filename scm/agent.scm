@@ -56,6 +56,7 @@
    '(rnrs unicode)
    '(srfi 13)
    '(srfi 28)
+   '(srfi 98)
    '(only (scheme eval) environment-symbols symbol-info)
    '(scheme help)
    '(filepath walk)
